@@ -992,6 +992,46 @@ img {
   max-width: 100%;
 }
 
+/* ---------- 写作台插入的图片（可调宽度与对齐） ---------- */
+.article__content .md-figure {
+  margin: 1.5rem 0;
+  max-width: 100%;
+}
+
+.article__content .md-figure--center { margin-left: auto; margin-right: auto; }
+.article__content .md-figure--left { margin-left: 0; margin-right: auto; }
+.article__content .md-figure--right { margin-left: auto; margin-right: 0; }
+
+.article__content .md-figure img {
+  width: 100%;
+  margin: 0;
+  display: block;
+}
+
+.article__content .md-figure figcaption {
+  margin-top: 0.55rem;
+  color: var(--text-soft);
+  font-size: 0.8rem;
+  line-height: 1.7;
+  text-align: center;
+}
+
+/* 两张图并排 */
+.article__content .md-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 2%;
+  margin: 1.5rem 0;
+}
+
+.article__content .md-row .md-figure { margin: 0; }
+
+@media (max-width: 640px) {
+  .article__content .md-row { display: block; }
+  .article__content .md-row .md-figure { width: 100% !important; margin: 1rem 0; }
+}
+
 .post-outline {
   grid-area: toc;
   position: sticky;

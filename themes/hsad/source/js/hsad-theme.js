@@ -275,7 +275,8 @@
     let figureIndex = 0;
 
     images.forEach((img) => {
-      if (img.closest('figure.article-media')) return;
+      // 已经被任何 figure 包住就不再处理（写作台插入的 md-figure 自带排版）
+      if (img.closest('figure')) return;
 
       const mediaNode = img.parentElement?.tagName === 'A' ? img.parentElement : img;
       if (!isStandaloneMedia(mediaNode)) return;
