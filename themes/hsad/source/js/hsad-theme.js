@@ -142,17 +142,46 @@
     return language;
   };
 
+  /* Hexo 的高亮输出是 <figure class="highlight bash"><table><tr>
+     <td class="gutter"><pre>行号</pre></td><td class="code"><pre>代码</pre></td>
+     </tr></table></figure>，<pre> 里并没有 <code>。
+     所以语言和正文都要按这个结构取，否则永远取不到。 */
+  const codeLanguageOf = (node) => {
+    if (node.dataset && node.dataset.language) {
+      return normalizeLanguage(node);
+    }
+
+    const classList = Array.from(node.classList || []);
+    const highlightIndex = classList.indexOf('highlight');
+    if (highlightIndex >= 0 && classList[highlightIndex + 1]) {
+      return normalizeLanguage({ dataset: { language: classList[highlightIndex + 1] } });
+    }
+
+    const code = node.querySelector('code');
+    if (code) {
+      const langClass = Array.from(code.classList || []).find((name) => name.indexOf('lang-') === 0);
+      if (langClass) {
+        return normalizeLanguage({ dataset: { language: langClass.slice(5) } });
+      }
+    }
+
+    return 'text';
+  };
+
+  const codeTextOf = (node) => {
+    const body = node.querySelector('td.code pre') || node.querySelector('td.code') ||
+      (node.tagName === 'PRE' ? node : node.querySelector('pre')) || node;
+    return (body.innerText || body.textContent || '').replace(/\n+$/, '');
+  };
+
   const initCodeFrames = () => {
-    const blocks = document.querySelectorAll('.article__content pre');
+    // 优先处理 Hexo 的 figure.highlight；再兜底处理裸 <pre>
+    const figures = Array.from(document.querySelectorAll('.article__content figure.highlight'))
+      .filter((node) => !node.closest('.code-frame'));
+    const plainPres = Array.from(document.querySelectorAll('.article__content pre'))
+      .filter((pre) => !pre.closest('figure.highlight') && !pre.closest('.code-frame'));
 
-    if (!blocks.length) return;
-
-    blocks.forEach((pre) => {
-      if (pre.parentElement?.classList.contains('code-frame')) return;
-
-      const code = pre.querySelector('code');
-      if (!code) return;
-
+    const wrap = (node) => {
       const frame = document.createElement('div');
       frame.className = 'code-frame';
 
@@ -169,7 +198,7 @@
 
       const label = document.createElement('span');
       label.className = 'code-frame__label';
-      label.textContent = normalizeLanguage(pre);
+      label.textContent = codeLanguageOf(node);
 
       const button = document.createElement('button');
       button.type = 'button';
@@ -181,7 +210,7 @@
         const originalText = button.textContent;
 
         try {
-          await copyText(code.innerText);
+          await copyText(codeTextOf(node));
           button.textContent = '已复制';
           button.classList.add('is-copied');
         } catch (error) {
@@ -195,10 +224,12 @@
       });
 
       head.append(traffic, label, button);
+      node.parentNode.insertBefore(frame, node);
+      frame.append(head, node);
+    };
 
-      pre.parentNode.insertBefore(frame, pre);
-      frame.append(head, pre);
-    });
+    figures.forEach(wrap);
+    plainPres.forEach(wrap);
   };
 
   const isStandaloneMedia = (node) => {

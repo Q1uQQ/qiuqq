@@ -28,8 +28,31 @@ html(lang=config.language || 'zh-CN')
           #{accentSoft ? `--accent-soft: ${accentSoft};` : ''}
         }
     link(rel='stylesheet' href=url_for('/css/hsad-theme.css'))
+    link(rel='stylesheet' href=url_for('/css/starry.css'))
     script(src=url_for('/js/hsad-theme.js') defer)
+    if is_home()
+      script(src=url_for('/js/intro.js') defer)
+      noscript
+        style.
+          #intro { display: none !important; }
   body(class=[is_home() ? 'view-home' : 'view-inner', is_post() ? 'view-post' : 'view-page'].join(' '))
+    //- 开屏动画：只在首页、只有 JS 会驱动它；没有 JS 时它不显示
+    if is_home()
+      #intro(aria-hidden='true' style='position:fixed;inset:0;z-index:9999;background:#04070d')
+        canvas#intro-canvas.intro__canvas
+        .intro__hint 点击跳过
+      //- 兜底：如果动画脚本没能加载/执行，别让黑屏一直挡着
+      script.
+        setTimeout(function () {
+          var el = document.getElementById('intro');
+          if (!el) return;
+          var c = document.documentElement.classList;
+          if (!window.__introAlive && !c.contains('intro-done')) {
+            el.style.display = 'none';
+            c.remove('intro-active');
+            c.add('intro-done');
+          }
+        }, 2000);
     if is_post()
       .reading-progress(aria-hidden='true')
         span.reading-progress__bar(data-reading-progress)
