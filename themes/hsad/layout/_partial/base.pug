@@ -1,14 +1,15 @@
 - var siteTitle = theme.brand_name || config.title || 'Blog'
 - var windowTitle = theme.window_title || siteTitle
 - var currentTitle = page.title ? `${page.title} | ${windowTitle}` : windowTitle
-- var currentDescription = page.description || config.description || config.subtitle || siteTitle
+- var summary = is_post() ? strip_html(page.excerpt || page.content || '').replace(/\s+/g, ' ').trim().slice(0, 120) : ''
+- var currentDescription = page.description || summary || config.description || config.subtitle || siteTitle
 - var licenseName = (theme.footer && theme.footer.license_name) || theme.license_name
 - var licenseUrl = (theme.footer && theme.footer.license_url) || theme.license_url
 - var accentColor = theme.accent_color
 - var accentSoft = theme.accent_soft
 - var accentStrong = accentColor ? `color-mix(in srgb, ${accentColor} 62%, #223142)` : ''
 doctype html
-html(lang=config.language || 'zh-CN')
+html(lang=Array.isArray(config.language) ? config.language[0] : (config.language || 'zh-CN'))
   head
     meta(charset='utf-8')
     meta(http-equiv='X-UA-Compatible' content='IE=edge')
@@ -16,6 +17,17 @@ html(lang=config.language || 'zh-CN')
     meta(name='theme-color' content=theme.accent_color || '#5b7c99')
     meta(name='description' content=currentDescription)
     meta(name='author' content=config.author || siteTitle)
+    link(rel='alternate' type='application/rss+xml' title=siteTitle href=url_for('/rss.xml'))
+    if page.layout === '404'
+      meta(name='robots' content='noindex')
+    else
+      link(rel='canonical' href=full_url_for(page.path || ''))
+      meta(property='og:url' content=full_url_for(page.path || ''))
+      meta(property='og:site_name' content=siteTitle)
+      meta(property='og:title' content=currentTitle)
+      meta(property='og:type' content=is_post() ? 'article' : 'website')
+      meta(property='og:description' content=currentDescription)
+      meta(property='og:image' content=full_url_for(page.cover || theme.avatar))
     != meta_generator()
     title
       block head_title

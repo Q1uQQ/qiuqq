@@ -332,3 +332,39 @@
   initCodeFrames();
   initImageCaptions();
 })();
+
+
+(() => {
+  const tools = document.querySelector('.reader-tools');
+  if (!tools) return;
+  const focus = tools.querySelector('[data-focus]');
+  const buttons = tools.querySelectorAll('[data-size]');
+  const key = 'qiu.readingSize';
+  let size = 16;
+  function setSize(value) {
+    size = Math.max(14, Math.min(22, value));
+    document.body.style.setProperty('--reading-size', size + 'px');
+    tools.querySelector('[data-size-label]').textContent = size;
+    buttons[0].disabled = size === 14;
+    buttons[2].disabled = size === 22;
+  }
+  try {
+    const saved = Number(localStorage.getItem(key));
+    if (Number.isInteger(saved) && saved > 0) setSize(saved);
+  } catch {}
+  buttons.forEach(button => button.addEventListener('click', () => {
+    const delta = Number(button.dataset.size);
+    setSize(delta ? size + delta : 16);
+    try { localStorage.setItem(key, String(size)); } catch {}
+  }));
+  function setFocus(on) {
+    document.body.classList.toggle('reading-focus', on);
+    focus.setAttribute('aria-pressed', String(on));
+    focus.textContent = on ? '退出专注' : '专注阅读';
+  }
+  focus.addEventListener('click', () => setFocus(!document.body.classList.contains('reading-focus')));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && document.body.classList.contains('reading-focus')) setFocus(false);
+  });
+  tools.hidden = false;
+})();
