@@ -1,17 +1,4 @@
-/*!
- * 开屏动画：千万笔水彩，慢慢流成《星月夜》
- *
- * 运动模型（关键）：
- *   每条线只沿**自己的延伸方向**流动——起点是沿自身方向后退的一段直线，
- *   然后顺着这个方向滑进画面，同时**绕自己的中点**慢慢偏转到最终倾角；
- *   形状也从"近乎笔直"逐渐卷成它在画里的弧度。
- *   所以没有"整体绕屏幕中心旋转"，每条线各走各的。
- *
- * 质感：每条笔触两遍——一遍宽的淡彩（水彩的"底水"），一遍窄的浓彩（颜料），
- *       层层叠加出透亮的层次。
- *
- * 退场：幕布，从中间向两侧拉开。
- */
+/*! QIUblog · 星月夜。所有图形由本地 Canvas 笔触与透明色层绘制。 */
 (function () {
   'use strict';
 
@@ -28,7 +15,9 @@
   var force = params.get('intro');
 
   var finished = false;
+  const events = new AbortController();
   function finish() {
+    events.abort();
     if (finished) return;
     finished = true;
     root.classList.remove('intro-active');
@@ -53,38 +42,11 @@
   root.classList.add('intro-active');
 
   /* ---------------- 时间轴 ---------------- */
-  var T_BLUE = 780;
-  var T_GLOW = 3050;
-  var T_SETTLE = 3750;
-  var T_FREEZE = 3950;   // 播到这里定格，等用户点击
-  var CURTAIN_MS = 950;  // 点击后拉幕的时长
-
-  var G = {
-    swirl:   [520, 1000],
-    wind:    [640, 900],
-    hill:    [1180, 780],
-    cypress: [1320, 700],
-    star:    [1220, 780],
-    moon:    [1420, 520],
-    village: [1520, 700],
-    detail:  [1100, 1250]
-  };
-
-  var W = 0, H = 0, DPR = 1, CX = 0, CY = 0;
-  var strokes = [];
-  var fills = [];
-  var stars = [];
-  var glowSprite = null;
-  var freeze = null;
-  var curtain = false;
-  var startTime = 0;
-
-  /* ---------------- 工具 ---------------- */
+  const T_FREEZE=4630, CURTAIN_MS=1080;
+  let W,H,DPR,freeze,curtain=false,startTime;
   function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
   function easeOutCubic(p) { return 1 - Math.pow(1 - p, 3); }
-  function easeInOutCubic(p) { return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2; }
   function easeInOutSine(p) { return -(Math.cos(Math.PI * p) - 1) / 2; }
-  function lerp(a, b, p) { return a + (b - a) * p; }
 
   function rng(seed) {
     var s = seed % 2147483647;
@@ -95,822 +57,260 @@
     };
   }
 
-  function rgb(c) { return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
-  function mix(a, b, p) {
-    return [
-      Math.round(lerp(a[0], b[0], p)),
-      Math.round(lerp(a[1], b[1], p)),
-      Math.round(lerp(a[2], b[2], p))
-    ];
+  // 每笔以弦中点、方向和曲率保存。沿切线积分得到轨迹，末段才卷曲。
+  const {sin, cos, PI, hypot} = Math;
+  let rand, unit, layers, paper, sky;
+  const pick = colors => colors[Math.floor(rand()*colors.length)];
+  const ocean = ['#11356f','#347abb','#2365a3','#488fbd','#0b2354','#5aa5c0','#1c488f'];
+  const foam = ['#57abbf','#a0d7ce','#adddda','#629ecd','#3779af','#d4e3bd','#ffdb79'];
+  const gold = ['#ffbb35','#ffde61','#fff5b1','#fffad8','#e99a2d'];
+  function layer(at, rise=0) {
+    const part = {at,rise,spread:580,duration:1410,lines:[],shapes:[]};
+    layers.push(part);
+    return part;
+  }
+  function line(part,x,y,X,Y,bow,width,color,alpha) {
+    const dx=X-x, dy=Y-y, length=hypot(dx,dy);
+    if (length<.1) return;
+    const cx=(X+x)/2, cy=(Y+y)/2;
+    let theta=Math.atan2(dy,dx);
+    if (rand()<.5) { theta+=PI; bow=-bow; }
+    const turn=(rand()-.5)*.42;
+    // 反向沿圆弧退至画外，整支笔（包括笔尖）都要越过边界。
+    let distance=0;
+    const margin=length/2+Math.abs(bow)+width*2+4;
+    if (!part.rise) {
+      const a=theta+turn/2, scale=Math.abs(turn)<.001?1:2*sin(turn/2)/turn;
+      const ux=cos(a)*scale, uy=sin(a)*scale;
+      distance=Math.max(0, Math.min((ux>0?cx+margin:cx-W-margin)/ux,
+                                    (uy>0?cy+margin:cy-H-margin)/uy));
+    }
+    part.lines.push({cx,cy,theta,turn,distance,length,bow,width,color,alpha,
+      start:part.at+rand()*(part.rise?180:part.spread),duration:part.rise?1390:part.duration+rand()*390});
+  }
+  function polygon(part,pts,color) {
+    const path=new Path2D();
+    pts.forEach(([x,y],i)=>i?path.lineTo(x,y):path.moveTo(x,y));
+    path.closePath();
+    part.shapes.push({path,color});
+  }
+  function wash(part,x,y,r,c) {
+    const g=ctx.createRadialGradient(x,y,0,x,y,r);
+    g.addColorStop(0,c+'ee'); g.addColorStop(.42,c+'70'); g.addColorStop(1,c+'00');
+    const path=new Path2D(); path.arc(x,y,r,0,2*PI);
+    part.shapes.push({path,color:g});
   }
 
-  /* ---------------- 调色板（对着原画取色） ---------------- */
-  var SKY_TOP = [9, 23, 46];
-  var SKY_MID = [15, 52, 94];
-  var SKY_LOW = [25, 92, 137];
-  var SKY_HORIZON = [48, 130, 160];
-  var SKY_BOTTOM = [18, 60, 94];
-
-  // 冷调（青蓝、月白）与暖调（星黄、米金）分开，画的时候按比例取
-  var SWIRL_COOL = [
-    [214, 236, 250], [168, 208, 238], [139, 190, 227],
-    [196, 226, 245], [122, 172, 214], [178, 214, 240]
-  ];
-  var SWIRL_WARM = [
-    [248, 232, 168], [244, 222, 158], [250, 240, 200],
-    [236, 214, 152], [252, 236, 182], [240, 224, 172]
-  ];
-  var SWIRL_LIGHT = SWIRL_WARM.concat(SWIRL_COOL);
-  var SWIRL_DARK = [
-    [13, 38, 70], [19, 50, 86], [9, 29, 55], [24, 62, 98]
-  ];
-
-  var STAR_CORE = [255, 250, 226];
-  var STAR_RAY = [255, 240, 186];
-  var MOON = [255, 236, 176];
-  var MOON_EDGE = [255, 248, 214];
-
-  var HILL_FAR = [[46, 96, 134], [32, 78, 116], [72, 128, 166], [24, 64, 100]];
-  var HILL_NEAR = [[14, 34, 54], [20, 48, 72], [30, 66, 96], [9, 24, 40]];
-  var CYPRESS = [[6, 14, 10], [18, 40, 30], [32, 62, 46], [46, 82, 60]];
-  var VILLAGE = [10, 24, 40];
-  var VILLAGE_EDGE = [26, 50, 72];
-  var WINDOW = [246, 208, 122];
-
-  /* 计算：包围盒沿 (dx,dy) 移动多远才完全离开视口 */
-  function exitDistance(box, dx, dy, margin) {
-    var cands = [];
-    if (dx > 1e-6) cands.push((W + margin - box.minX) / dx);
-    if (dx < -1e-6) cands.push((-margin - box.maxX) / dx);
-    if (dy > 1e-6) cands.push((H + margin - box.minY) / dy);
-    if (dy < -1e-6) cands.push((-margin - box.maxY) / dy);
-    var best = Infinity;
-    for (var i = 0; i < cands.length; i++) {
-      if (cands[i] >= 0 && cands[i] < best) best = cands[i];
+  // 穿越天际的风带。沿样条的法线分层铺色，短笔触彼此交错。
+  function ribbon(part,points,width,count) {
+    const bandH=Math.min(H,W*1.06);
+    const knots=points.map(([x,y])=>[x*W,.335*H+(y-.335)*bandH]);
+    const last=knots.length-1;
+    function sample(t) {
+      const i=Math.min(last-1,Math.max(0,Math.floor(t))), u=t-i;
+      const a=knots[Math.max(i-1,0)],b=knots[i],c=knots[i+1],d=knots[Math.min(i+2,last)];
+      return [0,1].map(k=>b[k]+.5*u*(c[k]-a[k]+u*(2*a[k]-5*b[k]+4*c[k]-d[k]+u*(3*(b[k]-c[k])+d[k]-a[k]))));
     }
-    return best;
-  }
-
-  /* ---------------- 笔触：记录自身方向与偏移 ---------------- */
-  function addStroke(pts, width, color, alpha, group, rand, opts) {
-    if (!pts || pts.length < 2) return;
-
-    var n = pts.length;
-    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (var b = 0; b < n; b++) {
-      if (pts[b].x < minX) minX = pts[b].x;
-      if (pts[b].x > maxX) maxX = pts[b].x;
-      if (pts[b].y < minY) minY = pts[b].y;
-      if (pts[b].y > maxY) maxY = pts[b].y;
-    }
-    var box = { minX: minX, maxX: maxX, minY: minY, maxY: maxY };
-
-    var ax = pts[0].x - CX, ay = pts[0].y - CY;
-    var bx = pts[n - 1].x - CX, by = pts[n - 1].y - CY;
-    var dx = bx - ax, dy = by - ay;
-    var len = Math.hypot(dx, dy) || 1;
-    var ux = dx / len, uy = dy / len;       // 自身方向
-    var vx = -uy, vy = ux;                  // 自身法线
-
-    var midX = (ax + bx) / 2, midY = (ay + by) / 2;
-    var along = new Array(n);
-    var offs = new Array(n);
-    for (var i = 0; i < n; i++) {
-      var px = (pts[i].x - CX) - midX;
-      var py = (pts[i].y - CY) - midY;
-      along[i] = px * ux + py * uy;
-      offs[i] = px * vx + py * vy;
-    }
-
-    // 入场方向：
-    //   'own'  —— 沿自身方向，从最近的那一侧屏幕外滑进来（天空的笔触）
-    //   'rise' —— 从屏幕下方升起（柏树、山、村庄：像从地里长出来）
-    var entryMode = (opts && opts.entry) ||
-      ((group === 'hill' || group === 'cypress' || group === 'village') ? 'rise' : 'own');
-
-    var margin = 60;
-    var ex, ey, travel;
-
-    if (entryMode === 'rise') {
-      // 起点在所有点下方 margin 处，沿屏幕竖直向上抬
-      ex = 0; ey = -1;
-      travel = (H + margin) - minY;
-    } else {
-      var dPlus = exitDistance(box, -ux, -uy, margin);   // 从 +u 端进来
-      var dMinus = exitDistance(box, ux, uy, margin);    // 从 -u 端进来
-      var dirSign = 1;
-      if (isFinite(dPlus) && isFinite(dMinus)) {
-        if (dPlus <= dMinus) { dirSign = 1; travel = dPlus; }
-        else { dirSign = -1; travel = dMinus; }
-      } else if (isFinite(dPlus)) {
-        dirSign = 1; travel = dPlus;
-      } else if (isFinite(dMinus)) {
-        dirSign = -1; travel = dMinus;
-      } else {
-        dirSign = 1; travel = Math.max(W, H);
-      }
-      ex = ux * dirSign;
-      ey = uy * dirSign;
-    }
-
-    var win = G[group] || [0, 0];
-    var t0 = win[0] + rand() * win[1];
-    var explicit = opts && opts.dur;
-    var dur = explicit
-      ? explicit + rand() * 160
-      : Math.max(680, Math.min(1500, travel * 0.52 + 420 + rand() * 180));
-
-    strokes.push({
-      n: n,
-      midX: midX, midY: midY,
-      ux: ux, uy: uy,
-      len: len,
-      along: along,
-      offs: offs,
-      travel: travel,
-      ex: ex,
-      ey: ey,
-      w: width,
-      color: rgb(color),
-      alpha: alpha,
-      t0: t0,
-      dur: dur,
-      rotSelf: (rand() < 0.5 ? -1 : 1) * (0.25 + rand() * 0.55),
-      waveAmp: 0,   // 不做波动：起飞时是笔直的，靠滑入和卷曲成形
-      wavePhase: rand() * Math.PI * 2,
-      waveFreq: 1.4 + rand() * 1.8,
-      bendStart: (opts && opts.straight === false) ? 0.35 : 0.02 + rand() * 0.10,
-      wash: width > 2.6
-    });
-  }
-
-  function addFill(t0, dur, draw, dy) {
-    fills.push({ t0: t0, dur: dur || 560, draw: draw, dy: dy || 0 });
-  }
-
-  /* ---------------- 漩涡 ---------------- */
-  function buildSwirl(cx, cy, radius, dir, seed, sx, sy, density) {
-    var rand = rng(seed);
-    var bands = Math.max(7, Math.round(11 * density));
-
-    for (var b = 0; b < bands; b++) {
-      var p = b / (bands - 1);
-      var rBase = radius * (0.13 + p * 0.87);
-      var isTrough = (b % 3 === 1);
-      var count = Math.max(9, Math.round((16 + (1 - p) * 11) * density));
-      var step = Math.PI * 2 / count;
-      var offset = rand() * Math.PI * 2;
-      var widthBase = radius * (isTrough ? 0.082 : 0.050) * (1 - p * 0.20);
-
-      // 打破同心感
-      var cox = cx + (rand() - 0.5) * radius * 0.17;
-      var coy = cy + (rand() - 0.5) * radius * 0.17;
-      var driftAmp = radius * (0.05 + rand() * 0.09) * (0.45 + p * 0.8);
-      var driftFreq = 1 + Math.floor(rand() * 3);
-      var driftPhase = rand() * Math.PI * 2;
-
-      for (var k = 0; k < count; k++) {
-        var a0 = offset + k * step - step * 0.12;
-        var arc = step * (1.30 + rand() * 0.26);
-        var rJit = 1 + (rand() - 0.5) * 0.06;
-        var pts = [];
-        var STEPS = 10;
-        for (var s = 0; s <= STEPS; s++) {
-          var q = s / STEPS;
-          var a = a0 + dir * arc * q;
-          var rr = rBase * rJit + Math.sin(a * driftFreq + driftPhase) * driftAmp;
-          pts.push({
-            x: cox + Math.cos(a) * rr * sx,
-            y: coy + Math.sin(a) * rr * sy
-          });
-        }
-        // 暖黄占比调高，贴近原画里那些金黄色的卷云高光
-        var pal = isTrough ? SWIRL_DARK
-          : (rand() < 0.48 ? SWIRL_WARM : SWIRL_COOL);
-        addStroke(pts, Math.max(1.8, widthBase * (0.78 + rand() * 0.45)),
-          pal[Math.floor(rand() * pal.length)],
-          (isTrough ? 0.10 : 0.14) + rand() * (isTrough ? 0.10 : 0.20),
-          'swirl', rand);
-      }
-
-      // 暖金高光：贴着这一圈的外缘再扫几笔，像原画里被星光染亮的卷云
-      if (!isTrough) {
-        var accents = 1 + Math.floor(rand() * 3);
-        for (var ac = 0; ac < accents; ac++) {
-          var aa0 = offset + rand() * Math.PI * 2;
-          var aarc = 0.25 + rand() * 0.5;
-          var ar = rBase * (1.02 + rand() * 0.05);
-          var apts = [];
-          for (var as = 0; as <= 6; as++) {
-            var aq = as / 6;
-            var anga = aa0 + dir * aarc * aq;
-            var arr2 = ar + Math.sin(anga * driftFreq + driftPhase) * driftAmp;
-            apts.push({
-              x: cox + Math.cos(anga) * arr2 * sx,
-              y: coy + Math.sin(anga) * arr2 * sy
-            });
-          }
-          addStroke(apts, Math.max(1.6, widthBase * (0.45 + rand() * 0.3)),
-            SWIRL_WARM[Math.floor(rand() * SWIRL_WARM.length)],
-            0.10 + rand() * 0.16, 'swirl', rand);
-        }
-      }
-    }
-
-    // 中心补笔
-    var core = Math.round(10 * density);
-    for (var cc = 0; cc < core; cc++) {
-      var cang = rand() * Math.PI * 2;
-      var cpts = [];
-      for (var cs = 0; cs <= 4; cs++) {
-        var cq = cs / 4;
-        var cr = radius * (0.02 + 0.10 * cq);
-        cpts.push({
-          x: cx + Math.cos(cang + dir * cq * 1.6) * cr * sx,
-          y: cy + Math.sin(cang + dir * cq * 1.6) * cr * sy
-        });
-      }
-      addStroke(cpts, Math.max(1.6, radius * 0.045), SWIRL_LIGHT[Math.floor(rand() * SWIRL_LIGHT.length)],
-        0.08 + rand() * 0.14, 'swirl', rand);
-    }
-
-    // 湍流：横穿几笔
-    var cross = Math.round(7 * density);
-    for (var c = 0; c < cross; c++) {
-      var ca = rand() * Math.PI * 2;
-      var r0 = radius * (0.2 + rand() * 0.25);
-      var r1 = radius * (0.7 + rand() * 0.4);
-      var pts2 = [];
-      for (var t = 0; t <= 6; t++) {
-        var q2 = t / 6;
-        var ang = ca + q2 * 0.55;
-        var rr2 = lerp(r0, r1, q2);
-        pts2.push({
-          x: cx + Math.cos(ang) * rr2 * sx,
-          y: cy + Math.sin(ang) * rr2 * sy
-        });
-      }
-      addStroke(pts2, Math.max(1.6, radius * 0.026), SWIRL_LIGHT[Math.floor(rand() * SWIRL_LIGHT.length)],
-        0.05 + rand() * 0.08, 'swirl', rand);
-    }
-
-    // 云团底子：水彩的"铺水"
-    addFill(G.swirl[0] + 620, 950, function (g) {
-      var grad = g.createRadialGradient(cx, cy, 0, cx, cy, radius * 1.15);
-      grad.addColorStop(0, 'rgba(150, 200, 236, 0.16)');
-      grad.addColorStop(0.5, 'rgba(92, 150, 196, 0.08)');
-      grad.addColorStop(1, 'rgba(60, 110, 160, 0)');
-      g.fillStyle = grad;
-      g.beginPath();
-      g.ellipse(cx, cy, radius * 1.2 * sx, radius * 1.2 * sy, 0, 0, Math.PI * 2);
-      g.fill();
-    });
-  }
-
-  function buildWindBands(density) {
-    var rand = rng(9173);
-    var bands = Math.max(5, Math.round(10 * density));
-    for (var i = 0; i < bands; i++) {
-      var baseY = H * (0.04 + i * 0.052);
-      var amp = H * (0.014 + rand() * 0.05);
-      var freq = 1.0 + rand() * 1.9;
-      var phase = rand() * Math.PI * 2;
-      var warm = i % 3 === 0;
-      var segs = Math.max(4, Math.round(8 * density));
-      for (var s = 0; s < segs; s++) {
-        var x0 = (s / segs) * W + rand() * W * 0.05;
-        var span = W * (0.08 + rand() * 0.14);
-        var pts = [];
-        for (var k = 0; k <= 8; k++) {
-          var x = x0 + span * (k / 8);
-          pts.push({ x: x, y: baseY + Math.sin((x / W) * Math.PI * 2 * freq + phase) * amp });
-        }
-        addStroke(pts, Math.max(1.1, H * (0.0022 + rand() * 0.0038)),
-          warm ? [238, 224, 184] : [172, 210, 238],
-          0.05 + rand() * 0.11, 'wind', rand);
-      }
+    for(let i=0;i<count;i++){
+      const t=rand()*last, [x,y]=sample(t), [x1,y1]=sample(t+.015);
+      const a=Math.atan2(y1-y,x1-x), z=rand()*2-1;
+      const offset=z*width*Math.min(1,W*1.25/H)*(1-.73*t/last)*(1+.19*sin(3*t));
+      const len=unit*(4+rand()*23)*(1-.58*t/last);
+      const X=x-offset*sin(a),Y=y+offset*cos(a);
+      const tone=Math.abs(z+.24*sin(t*2))<.39?foam:ocean;
+      line(part,X-len*cos(a),Y-len*sin(a),X+len*cos(a),Y+len*sin(a),
+        unit*(rand()-.4)*4,unit*(.8+rand()*4),pick(tone),.39+rand()*.46);
     }
   }
-
-  function buildStars(density) {
-    stars = [];
-    var defs = [
-      [0.150, 0.140, 1.0], [0.238, 0.210, 0.72], [0.418, 0.112, 0.88],
-      [0.512, 0.198, 0.62], [0.566, 0.330, 0.68], [0.706, 0.132, 0.78],
-      [0.752, 0.288, 0.58], [0.888, 0.238, 0.66], [0.362, 0.392, 0.55],
-      [0.918, 0.362, 0.48], [0.072, 0.286, 0.52], [0.795, 0.205, 0.46],
-      [0.300, 0.075, 0.40], [0.640, 0.390, 0.42], [0.455, 0.300, 0.36]
-    ];
-    var base = Math.min(W, H) * 0.006;
-    var rand = rng(3307);
-
-    for (var i = 0; i < defs.length; i++) {
-      var x = W * defs[i][0], y = H * defs[i][1];
-      var r = Math.max(1.1, base * defs[i][2] * 0.42);
-      stars.push({ x: x, y: y, r: r, glow: 4.2 + defs[i][2] * 3 });
-
-      for (var c = 0; c < 4; c++) {
-        var cx0 = x + (rand() - 0.5) * r * 1.1;
-        var cy0 = y + (rand() - 0.5) * r * 1.1;
-        addStroke([
-          { x: cx0 - r * 0.85, y: cy0 }, { x: cx0, y: cy0 - r * 0.35 }, { x: cx0 + r * 0.85, y: cy0 }
-        ], Math.max(1.5, r * 1.3), STAR_CORE, 0.45 + rand() * 0.3, 'star', rand,
-          { dur: 700, wave: false, straight: false });
-      }
-
-      var rays = Math.max(7, Math.round(13 * density));
-      for (var k = 0; k < rays; k++) {
-        var a0 = (k / rays) * Math.PI * 2 + rand() * 0.5;
-        var arc = 0.16 + rand() * 0.32;
-        var rr = r * (1.6 + rand() * 2.6);
-        var pts = [];
-        for (var s = 0; s <= 5; s++) {
-          var a = a0 + arc * (s / 5);
-          pts.push({ x: x + Math.cos(a) * rr, y: y + Math.sin(a) * rr });
-        }
-        addStroke(pts, Math.max(0.9, r * (0.22 + rand() * 0.36)),
-          STAR_RAY, 0.10 + rand() * 0.22, 'star', rand, { dur: 820 });
-      }
-    }
-  }
-
-  function buildMoon(density) {
-    var rand = rng(5519);
-    var mx = W * 0.855, my = H * 0.135, mr = Math.min(W, H) * 0.030;
-
-    var outer = [], inner = [];
-    var steps = Math.max(10, Math.round(18 * density));
-    for (var i = 0; i <= steps; i++) {
-      var a = Math.PI * 0.34 + (Math.PI * 1.44) * (i / steps);
-      outer.push({ x: mx + Math.cos(a) * mr, y: my + Math.sin(a) * mr });
-      inner.push({
-        x: mx - mr * 0.66 + Math.cos(a) * mr * 0.86,
-        y: my + mr * 0.14 + Math.sin(a) * mr * 0.86
-      });
-    }
-    var per = Math.max(2, Math.floor(steps / 4));
-    for (var s = 0; s < steps; s += per) {
-      addStroke(outer.slice(s, Math.min(steps + 1, s + per + 1)),
-        Math.max(2.0, mr * 0.26), MOON_EDGE, 0.45 + rand() * 0.3, 'moon', rand, { dur: 780 });
-      addStroke(inner.slice(s, Math.min(steps + 1, s + per + 1)),
-        Math.max(1.6, mr * 0.22), MOON, 0.35 + rand() * 0.28, 'moon', rand, { dur: 780 });
-    }
-
-    addFill(1950, 500, function (g) {
-      g.beginPath();
-      g.arc(mx, my, mr, Math.PI * 0.34, Math.PI * 1.78, false);
-      g.arc(mx - mr * 0.66, my + mr * 0.14, mr * 0.86, Math.PI * 1.66, Math.PI * 0.44, true);
-      g.closePath();
-      g.fillStyle = 'rgba(255, 236, 176, 0.95)';
-      g.fill();
-    });
-  }
-
-  function buildHills(density) {
-    var rand = rng(7781);
-
-    var farY = function (x) {
-      var p = x / W;
-      return H * (0.805 - 0.055 * Math.sin(p * Math.PI * 1.2) - 0.02 * Math.sin(p * Math.PI * 3.1));
-    };
-    var nearY = function (x) {
-      var p = x / W;
-      return H * (0.945 - 0.075 * Math.sin(p * Math.PI * 1.05) - 0.015 * Math.sin(p * Math.PI * 4.2));
-    };
-
-    function band(yAt, count, colors, yMin, yMax, group) {
-      for (var i = 0; i < count; i++) {
-        var x = rand() * W;
-        var y = H * (yMin + rand() * (yMax - yMin));
-        var span = W * (0.025 + rand() * 0.09);
-        var pts = [];
-        for (var k = 0; k <= 5; k++) {
-          var q = k / 5;
-          var xx = x + span * q;
-          pts.push({ x: xx, y: y + (yAt(xx) - y) * 0.08 * q + Math.sin(q * 3 + i) * H * 0.004 });
-        }
-        addStroke(pts, Math.max(1.3, H * (0.003 + rand() * 0.008)),
-          colors[Math.floor(rand() * colors.length)],
-          0.08 + rand() * 0.20, group, rand);
-      }
-    }
-
-    band(farY, Math.round(140 * density), HILL_FAR, 0.70, 0.98, 'hill');
-    band(nearY, Math.round(175 * density), HILL_NEAR, 0.84, 1.0, 'hill');
-
-    for (var x2 = 0; x2 < W; x2 += W / 11) {
-      var seg = [];
-      for (var k2 = 0; k2 <= 5; k2++) {
-        var xx2 = x2 + (W / 11) * (k2 / 5);
-        seg.push({ x: xx2, y: farY(xx2) });
-      }
-      addStroke(seg, Math.max(1.3, H * 0.0032), [162, 208, 238], 0.12, 'hill', rand);
-    }
-
-    var ridge = function (yAt) {
-      return function (g) {
-        g.beginPath();
-        g.moveTo(0, yAt(0));
-        for (var x = 0; x <= W; x += Math.max(6, W / 90)) g.lineTo(x, yAt(x));
-        g.lineTo(W, yAt(W));
-        g.lineTo(W, H);
-        g.lineTo(0, H);
-        g.closePath();
-        g.fill();
-      };
-    };
-    addFill(2450, 620, function (g) {
-      var grad = g.createLinearGradient(0, H * 0.66, 0, H);
-      grad.addColorStop(0, 'rgba(56, 108, 148, 0.90)');
-      grad.addColorStop(0.55, 'rgba(26, 66, 100, 0.96)');
-      grad.addColorStop(1, 'rgba(14, 38, 62, 1)');
-      g.fillStyle = grad;
-      ridge(farY)(g);
-    }, H * 0.075);
-    addFill(2600, 620, function (g) {
-      var grad = g.createLinearGradient(0, H * 0.80, 0, H);
-      grad.addColorStop(0, 'rgba(16, 44, 68, 0.98)');
-      grad.addColorStop(0.5, 'rgba(9, 26, 44, 1)');
-      grad.addColorStop(1, 'rgba(5, 16, 28, 1)');
-      g.fillStyle = grad;
-      ridge(nearY)(g);
-    }, H * 0.055);
-  }
-
-  function buildCypress(density) {
-    var rand = rng(4411);
-    var cx = W * 0.112;
-    var baseY = H * 1.06;
-    var topY = H * 0.05;
-    var halfW = W * 0.058;
-    var count = Math.round(120 * density);
-
-    for (var i = 0; i < count; i++) {
-      var t = rand();
-      var y = lerp(baseY, topY, Math.pow(t, 0.92));
-      var taper = Math.pow(1 - t, 0.9);
-      var wd = halfW * taper;
-      var lean = Math.sin(t * 2.6 + 0.3) * halfW * 0.22 * (1 - t) + t * halfW * 0.12;
-      var x = cx + lean + (rand() * 2 - 1) * wd * 0.9;
-      var len = H * (0.04 + rand() * 0.16);
-      var pts = [];
-      for (var k = 0; k <= 4; k++) {
-        var q = k / 4;
-        pts.push({ x: x + Math.sin(q * 2.2 + i) * W * 0.003, y: y - len * q });
-      }
-      var tone = CYPRESS[rand() < 0.72 ? Math.floor(rand() * 2) : 2 + Math.floor(rand() * 2)];
-      addStroke(pts, Math.max(2, W * (0.003 + rand() * 0.007)), tone,
-        0.08 + rand() * 0.16, 'cypress', rand);
-    }
-
-    var edge = [];
-    for (var s = 0; s <= 10; s++) {
-      var tt = s / 10;
-      var yy = lerp(baseY, topY, Math.pow(tt, 0.92));
-      var taper2 = Math.pow(1 - tt, 0.9);
-      var lean2 = Math.sin(tt * 2.6 + 0.3) * halfW * 0.22 * (1 - tt) + tt * halfW * 0.12;
-      edge.push({ x: cx + lean2 + halfW * taper2 * 0.85, y: yy });
-    }
-    addStroke(edge, Math.max(1.2, W * 0.0012), [122, 170, 202], 0.12, 'cypress', rand, { dur: 920 });
-
-    addFill(2700, 600, function (g) {
-      var N = 60, left = [], right = [];
-      for (var i2 = 0; i2 <= N; i2++) {
-        var t2 = i2 / N;
-        var y2 = lerp(baseY, topY, Math.pow(t2, 0.92));
-        var taper3 = Math.pow(1 - t2, 0.9);
-        var wd2 = halfW * taper3;
-        var spikeL = 0.98 + 0.20 * Math.abs(Math.sin(t2 * 17 + 0.9));
-        var spikeR = 0.98 + 0.20 * Math.abs(Math.sin(t2 * 13.5 + 2.4));
-        var lean3 = Math.sin(t2 * 2.6 + 0.3) * halfW * 0.22 * (1 - t2) + t2 * halfW * 0.12;
-        left.push({ x: cx + lean3 - wd2 * spikeL, y: y2 });
-        right.push({ x: cx + lean3 + wd2 * spikeR, y: y2 });
-      }
-      g.beginPath();
-      g.moveTo(left[0].x, left[0].y);
-      for (var a = 1; a < left.length; a++) g.lineTo(left[a].x, left[a].y);
-      for (var b = right.length - 1; b >= 0; b--) g.lineTo(right[b].x, right[b].y);
-      g.closePath();
-      g.fillStyle = 'rgba(8, 22, 17, 0.95)';
-      g.fill();
-    }, H * 0.06);
-  }
-
-  function buildVillage(density) {
-    var rand = rng(6623);
-    var vx = W * 0.595;
-    var vy = H * 0.872;
-    var s = Math.max(2.0, Math.min(W, H) * 0.0030);
-
-    var houses = [
-      [-16, 2, 14, 10], [-1, 0, 12, 12], [12, 2, 16, 10], [29, 0, 13, 12],
-      [43, 3, 15, 9], [59, 1, 12, 11], [72, 4, 14, 9], [87, 2, 11, 11]
-    ];
-
-    for (var i = 0; i < houses.length; i++) {
-      var h = houses[i];
-      var x0 = vx + h[0] * s, y0 = vy + h[1] * s;
-      var w0 = h[2] * s, h0 = h[3] * s;
-      addStroke([{ x: x0, y: y0 }, { x: x0 + w0, y: y0 }], Math.max(2, s * 1.6), VILLAGE, 0.7, 'village', rand, { dur: 720, wave: false });
-      addStroke([{ x: x0, y: y0 }, { x: x0, y: y0 + h0 }], Math.max(2, s * 1.4), VILLAGE, 0.65, 'village', rand, { dur: 720, wave: false });
-      addStroke([{ x: x0 + w0, y: y0 }, { x: x0 + w0, y: y0 + h0 }], Math.max(2, s * 1.4), VILLAGE, 0.65, 'village', rand, { dur: 720, wave: false });
-      addStroke([
-        { x: x0 - s * 1.3, y: y0 },
-        { x: x0 + w0 / 2, y: y0 - s * 4.2 },
-        { x: x0 + w0 + s * 1.3, y: y0 }
-      ], Math.max(2, s * 1.8), VILLAGE_EDGE, 0.75, 'village', rand, { dur: 780 });
-    }
-
-    addStroke([{ x: vx + 40 * s, y: vy - 12 * s }, { x: vx + 40 * s, y: vy + 12 * s }],
-      Math.max(2, s * 1.8), VILLAGE, 0.78, 'village', rand, { dur: 720, wave: false });
-    addStroke([{ x: vx + 47 * s, y: vy - 12 * s }, { x: vx + 47 * s, y: vy + 12 * s }],
-      Math.max(2, s * 1.8), VILLAGE, 0.78, 'village', rand, { dur: 720, wave: false });
-    addStroke([
-      { x: vx + 43.5 * s, y: vy - 38 * s },
-      { x: vx + 48.4 * s, y: vy - 12 * s },
-      { x: vx + 38.6 * s, y: vy - 12 * s }
-    ], Math.max(2, s * 2), VILLAGE, 0.82, 'village', rand, { dur: 820 });
-
-    var windows = Math.round(24 * density);
-    for (var w = 0; w < windows; w++) {
-      var wx = vx + (-14 + rand() * 108) * s;
-      var wy = vy + (2.5 + rand() * 7) * s;
-      addStroke([{ x: wx, y: wy }, { x: wx + s * 1.5, y: wy }],
-        Math.max(1.5, s * 1.5), WINDOW, 0.5 + rand() * 0.4, 'village', rand,
-        { dur: 520, wave: false });
-    }
-
-    addFill(2850, 560, function (g) {
-      var r2 = rng(9911);
-      g.fillStyle = 'rgba(8, 20, 34, 0.98)';
-      for (var i2 = 0; i2 < houses.length; i2++) {
-        var h2 = houses[i2];
-        var hx = vx + h2[0] * s, hy = vy + h2[1] * s;
-        var hw = h2[2] * s, hh = h2[3] * s;
-        g.fillRect(hx, hy, hw, hh);
-        g.beginPath();
-        g.moveTo(hx - s * 1.3, hy);
-        g.lineTo(hx + hw / 2, hy - s * 4.2);
-        g.lineTo(hx + hw + s * 1.3, hy);
-        g.closePath();
-        g.fill();
-      }
-      g.fillRect(vx + 40 * s, vy - 12 * s, 7 * s, 24 * s);
-      g.beginPath();
-      g.moveTo(vx + 43.5 * s, vy - 38 * s);
-      g.lineTo(vx + 48.4 * s, vy - 12 * s);
-      g.lineTo(vx + 38.6 * s, vy - 12 * s);
-      g.closePath();
-      g.fill();
-
-      g.fillStyle = 'rgba(246, 208, 122, 0.92)';
-      for (var j = 0; j < 24; j++) {
-        var wx2 = vx + (-14 + r2() * 108) * s;
-        var wy2 = vy + (2.5 + r2() * 7) * s;
-        g.globalAlpha = 0.4 + r2() * 0.5;
-        g.fillRect(wx2, wy2, s * 1.5, s * 1.7);
-      }
-      g.globalAlpha = 1;
-    }, H * 0.04);
-  }
-
-  /* 天空的水彩肌理：极淡的短笔触，铺出空气的层次 */
-  function buildSkyTexture(density) {
-    var rand = rng(2027);
-    var count = Math.round(140 * density);
-    for (var i = 0; i < count; i++) {
-      var x = rand() * W;
-      var y = rand() * H * 0.72;
-      var w = W * (0.02 + rand() * 0.09);
-      var ang = -0.12 + rand() * 0.24;
-      var dx = Math.cos(ang) * w, dy = Math.sin(ang) * w;
-      var cool = rand() < 0.7;
-      addStroke([
-        { x: x, y: y }, { x: x + dx * 0.5, y: y + dy * 0.5 }, { x: x + dx, y: y + dy }
-      ], Math.max(1, H * (0.0016 + rand() * 0.0032)),
-        cool ? [150, 196, 232] : [214, 226, 238],
-        0.03 + rand() * 0.06, 'detail', rand, { dur: 1100, wave: false, straight: false });
-    }
-  }
-
-  /* ---------------- 组装 ---------------- */
   function buildAll() {
-    strokes = [];
-    fills = [];
-    var density = Math.max(0.5, Math.min(1, (W * H) / (1440 * 900)));
-
-    buildSwirl(W * 0.285, H * 0.295, Math.min(W, H) * 0.30, 1, 3301, 1.35, 0.80, density);
-    buildSwirl(W * 0.625, H * 0.225, Math.min(W, H) * 0.235, -1, 5507, 1.30, 0.78, density);
-    buildSwirl(W * 0.700, H * 0.440, Math.min(W, H) * 0.100, 1, 8123, 1.50, 0.70, density);
-
-    buildWindBands(density);
-    buildSkyTexture(density);
-    buildStars(density);
-    buildMoon(density);
-    buildHills(density);
-    buildCypress(density);
-    buildVillage(density);
+    rand=rng(17089); layers=[];
+    unit=Math.max(.51,Math.min(W/880,H/560));
+    const mobile=W<H*.86, u=unit;
+    const air=layer(380); air.duration=1210;
+    for(let i=0;i<1750;i++){
+      const x=rand()*W,y=rand()*H*.79;
+      const a=.32*sin(x/W*9+y/H*4)+.21*cos(y/H*21);
+      const len=(5+rand()*38)*u;
+      line(air,x,y,x+len*cos(a),y+len*sin(a),u*(rand()-.5)*5,
+        (.6+rand()*4)*u,pick(ocean),.15+rand()*.37);
+    }
+    const wind=layer(840);
+    ribbon(wind,[[-.08,.37],[.10,.40],[.25,.31],[.34,.21],[.45,.19],[.52,.285],
+      [.49,.387],[.393,.397],[.365,.312],[.411,.268],[.457,.301],[.437,.341],[.412,.32]],.051*H,1280);
+    ribbon(wind,[[.16,.44],[.33,.44],[.49,.415],[.59,.30],[.66,.26],[.739,.31],
+      [.73,.389],[.658,.412],[.624,.355],[.669,.318],[.693,.35],[.674,.36]],.032*H,840);
+    ribbon(wind,[[1.08,.29],[.91,.36],[.81,.45],[.73,.49],[.64,.47],[.58,.433]],.018*H,240);
+    const lights=layer(1890); lights.spread=370; lights.duration=1140;
+    const bodies=[[.07,.17,18],[.254,.106,21],[.327,.15,8],[.468,.073,13],[.575,.173,22],
+      [.698,.099,13],[.798,.235,8],[.938,.431,16],[.269,.536,24],[.071,.519,9],[.88,.148,43]];
+    for(const [px,py,size] of bodies){
+      const moon=size===43;
+      const x=(mobile && moon ? .845 : px)*W,y=(mobile && py>.5?py-.056:py)*H;
+      const r=size*u*(mobile ? .88 : 1);
+      if(mobile && px===.798) continue;
+      wash(lights,x,y,2.55*r,'#ffce55');
+      wash(lights,x,y,r,moon?'#d79721':'#fff090');
+      for(let i=0;i<(moon?380:130);i++){
+        const a=rand()*PI*2,rad=r*(.08+rand()*1.64);
+        if(moon && rad<r*.86) continue;
+        const angle=.12+rand()*.72;
+        const arc=rad*angle;
+        const warm=rad<r*.78 || rand()<.26;
+        line(lights,x+rad*cos(a),y+rad*sin(a),x+rad*cos(a+angle),y+rad*sin(a+angle),
+          -arc*angle*.24,(.7+rand()*2.6)*u,pick(warm?gold:foam),.32+rand()*.54);
+      }
+      if(moon) {
+        const path=new Path2D();
+        path.moveTo(x-r*.38,y-r*.74);
+        path.bezierCurveTo(x+r*1.12,y-r*.83,x+r*.88,y+r*.93,x-r*.61,y+r*.63);
+        path.bezierCurveTo(x+r*.22,y+r*.46,x+r*.34,y-r*.39,x-r*.38,y-r*.74);
+        const core=ctx.createRadialGradient(x,y,0,x,y,r);
+        core.addColorStop(0,'#487999');core.addColorStop(.73,'#60868b');core.addColorStop(1,'#b7ad5e00');
+        const disk=new Path2D();disk.arc(x,y,r,0,2*PI);
+        lights.shapes.push({path:disk,color:core},{path,color:'#ffe251'});
+        for(let i=0;i<42;i++){
+          const v=rand()*1.8-.96,t=v+.09+rand()*.23;
+          const a0=PI*v*.48,a1=PI*t*.48;
+          const rad=r*(.48+.26*rand());
+          line(lights,x-r*.24+rad*cos(a0),y+rad*sin(a0),x-r*.24+rad*cos(a1),y+rad*sin(a1),-1,u*1.6,pick(gold),.7);
+        }
+      } else {
+        wash(lights,x,y,.62*r,'#fffadc');
+        const core=new Path2D();core.arc(x,y,r*(.14+rand()*.17),0,2*PI);
+        lights.shapes.push({path:core,color:'#fffbc9'});
+      }
+    }
+    landscape(u,mobile);
   }
-
-  function buildGlowSprite() {
-    var size = 128;
-    glowSprite = document.createElement('canvas');
-    glowSprite.width = glowSprite.height = size;
-    var g = glowSprite.getContext('2d');
-    var gr = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    gr.addColorStop(0, 'rgba(255, 250, 222, 0.95)');
-    gr.addColorStop(0.20, 'rgba(255, 238, 176, 0.40)');
-    gr.addColorStop(0.55, 'rgba(226, 228, 176, 0.09)');
-    gr.addColorStop(1, 'rgba(200, 220, 255, 0)');
-    g.fillStyle = gr;
-    g.fillRect(0, 0, size, size);
-  }
-
-  function resize() {
-    W = window.innerWidth;
-    H = window.innerHeight;
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    CX = W * 0.5;
-    CY = H * 0.46;
-
-    canvas.width = Math.max(1, Math.round(W * DPR));
-    canvas.height = Math.max(1, Math.round(H * DPR));
-    canvas.style.width = W + 'px';
-    canvas.style.height = H + 'px';
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-
-    buildGlowSprite();
-    buildAll();
-  }
-
-  /* ---------------- 天空 ---------------- */
-  function paintSky(t) {
-    var p = easeInOutCubic(clamp01(t / T_BLUE));
-    var base = p < 0.6
-      ? mix([3, 6, 11], [7, 18, 34], p / 0.6)
-      : mix([7, 18, 34], [12, 34, 62], (p - 0.6) / 0.4);
-    ctx.fillStyle = rgb(base);
-    ctx.fillRect(0, 0, W, H);
-
-    var pSky = clamp01((t - 180) / 2000);
-    if (pSky > 0) {
-      ctx.save();
-      ctx.globalAlpha = easeOutCubic(pSky);
-      var sky = ctx.createLinearGradient(0, 0, 0, H);
-      sky.addColorStop(0, rgb(SKY_TOP));
-      sky.addColorStop(0.30, rgb(SKY_MID));
-      sky.addColorStop(0.58, rgb(SKY_LOW));
-      sky.addColorStop(0.72, rgb(SKY_HORIZON));
-      sky.addColorStop(0.86, rgb(SKY_BOTTOM));
-      sky.addColorStop(1, rgb([10, 30, 50]));
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, W, H);
-
-      ctx.globalAlpha = easeOutCubic(pSky) * 0.8;
-      var hz = ctx.createRadialGradient(W * 0.52, H * 0.70, 0, W * 0.52, H * 0.70, Math.max(W, H) * 0.5);
-      hz.addColorStop(0, 'rgba(140, 210, 208, 0.22)');
-      hz.addColorStop(0.45, 'rgba(96, 168, 186, 0.08)');
-      hz.addColorStop(1, 'rgba(30, 70, 110, 0)');
-      ctx.fillStyle = hz;
-      ctx.fillRect(0, 0, W, H);
-
-      ctx.globalAlpha = easeOutCubic(pSky) * 0.9;
-      var up = ctx.createRadialGradient(W * 0.42, H * 0.16, 0, W * 0.42, H * 0.16, Math.max(W, H) * 0.55);
-      up.addColorStop(0, 'rgba(76, 140, 196, 0.20)');
-      up.addColorStop(1, 'rgba(20, 50, 90, 0)');
-      ctx.fillStyle = up;
-      ctx.fillRect(0, 0, W, H);
-      ctx.restore();
+  function landscape(u,mobile) {
+    const ridge=(x,n)=>H*(.706+n*.072+.032*sin(9*x+n*2)+.012*cos(29*x+n)+.006*sin(67*x)-.105*Math.pow(x,5));
+    for(let n=0;n<3;n++){
+      const hill=layer(1400+160*n,H*.52);
+      const pts=Array.from({length:141},(_,i)=>[W*i/140,ridge(i/140,n)]);
+      polygon(hill,pts.concat([[W,H],[0,H]]),['#295792','#153968','#0e2445'][n]);
+      for(let i=0;i<520;i++){
+        const x=rand(),end=x+u*(4+rand()*35)/W,dy=rand()**2*H*.16;
+        line(hill,x*W,ridge(x,n)+dy,end*W,ridge(end,n)+dy,(rand()-.5)*4*u,
+          u*(.8+rand()*3),pick(dy<2?foam:ocean),(.24+rand()*.46)/(1+n*.55));
+      }
+    }
+    const town=layer(1810,H*.48);
+    function house(x,y,w,h,church){
+      const roof=y-h, tip=roof-w*(church ? 2.4 : .46),peak=x+w*.38;
+      polygon(town,[[x-w*.52,y+h*.13],[x+.22*w,y-h*.4],[x+w*1.48,y+h*.08],[x+w*.38,y+h*.36]],'#102744');
+      polygon(town,[[x,y],[x,roof],[peak,tip],[x+w,roof],[x+w,y]],pick(['#48627b','#264262','#57707a','#203657']));
+      polygon(town,[[x-w*.1,roof],[peak,tip],[x+w*.69,tip+w*.08],[x+w*1.1,roof]],church?'#081a38':pick(['#10213b','#26345a','#54392c']));
+      line(town,x,roof,peak,tip,0,u*1.25,'#94aec6',.85);
+      for(let j=0;j<3;j++){
+        const a=x+w*(.18+.29*j);
+        line(town,a,roof+h*.33,a,roof+h*.64,0,w*.13,rand()<.46?pick(gold):'#081933',.94);
+      }
+    }
+    for(let i=0;i<48;i++){
+      const x=(.245+.70*rand())*W;
+      house(x,H*(.799+i*.0022+.021*sin(x/W*13))+rand()*u*6,u*(9+rand()*21),u*(5+rand()*14),false);
+    }
+    house(.665*W,.852*H,17*u,42*u,true);
+    house(.68*W,.858*H,45*u,23*u,false);
+    const ground=layer(2000,H*.27);
+    polygon(ground,[[0,H*.92],[W*.28,H*.86],[W*.52,H*.935],[W*.79,H*.89],[W,H*.83],[W,H],[0,H]],'#071932');
+    for(let i=0;i<320;i++){
+      const x=rand()*W,y=H*(.9+rand()*.12+.027*sin(x/W*10));
+      line(ground,x,y,x+rand()*42*u,y-u*5,3*u,u*(1+rand()*4),pick(ocean),.31);
+    }
+    const tree=layer(1960,H*1.04);
+    for(const [base,top,w] of [[.087,.56,.065],[.21,.47,.053],[.13,.315,.049],[.164,.071,.063],[.18,.39,.056],[.119,.63,.078]]){
+      const phase=rand()*PI*2;
+      function point(q,side){
+        const radius=w*W*(.04+q**.84)*(.92+.1*sin(24*q+phase));
+        return [W*(base+.009*sin(q*16+phase)+.004*cos(q*31)+.017*(1-q))+side*radius,
+          H*(top+q*(1.08-top))];
+      }
+      const left=[],right=[];
+      for(let j=0;j<=75;j++){left.push(point(j/75,-1));right.push(point(j/75,1));}
+      polygon(tree,left.concat(right.reverse()),'#071c22');
+      for(let j=0;j<192;j++){
+        const q=rand(),side=rand()*2-1;
+        const [x,y]=point(q,side),[X,Y]=point(q+rand()*.14,side);
+        line(tree,x,y,X,Y,(rand()-.5)*6*u,(.6+rand()*3.7)*u,
+          pick(side>.91?['#9a9549','#518284','#38604b']:['#031324','#0d3840','#295043','#07151b','#345746']),.35+rand()*.55);
+      }
     }
   }
 
-  /* ---------------- 笔触：沿自身方向滑入 + 自身偏转 ---------------- */
-  function paintStrokes(t) {
-    var sec = t / 1000;
-    var i, j, st, n;
+  function resize(){
+    backdrop=null;
+    W=innerWidth; H=innerHeight;
+    DPR=Math.min(devicePixelRatio||1,2,Math.sqrt(4200000/(W*H)));
+    canvas.width=Math.round(W*DPR); canvas.height=Math.round(H*DPR);
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    sky=ctx.createLinearGradient(0,0,0,H);
+    ['#061841','#15488f','#15549a','#52a7bd','#152f58'].forEach((c,i)=>sky.addColorStop(i/4,c));
+    buildAll();
+    const tile=document.createElement('canvas');
+    tile.width=tile.height=160;
+    const g=tile.getContext('2d'), data=g.createImageData(160,160);
+    for(let i=0;i<data.data.length;i+=4){
+      data.data[i]=data.data[i+1]=data.data[i+2]=rand()<.5?0:255;
+      data.data[i+3]=rand()*19;
+    }
+    g.putImageData(data,0,0);
+    paper=ctx.createPattern(tile,'repeat');
+  }
 
-    for (i = 0; i < strokes.length; i++) {
-      st = strokes[i];
-      var raw = (t - st.t0) / st.dur;
-      if (raw <= 0) continue;
-      var e = clamp01(raw);
-      var ee = easeOutCubic(e);
-      var k = 1 - ee;
-
-      // 入场位移：沿 (ex,ey) 方向，从屏幕外滑到位置（落位时归零）
-      var offX = -st.travel * st.ex * k;
-      var offY = -st.travel * st.ey * k;
-      // 绕自身中点偏转
-      var ang = st.rotSelf * k;
-      var ca = Math.cos(ang), sa = Math.sin(ang);
-      // 起始近乎笔直，落位时卷成最终弧度
-      var bend = st.bendStart + (1 - st.bendStart) * ee;
-      var waveAmp = st.waveAmp * k * k;
-      // 透明度恒定：不做淡入，线条一出现就是它该有的样子
-      var alpha = st.alpha;
-
-      // 把自身方向与法线一起旋转，得到这一帧的局部坐标系
-      var rx = st.ux * ca - st.uy * sa;
-      var ry = st.ux * sa + st.uy * ca;
-      var px = -ry, py = rx;   // 法线
-
-      n = st.n;
-
-      // ① 水彩底水：宽而极淡
-      if (st.wash) {
+  // 缓存已落定的天空，山峦和树木进场时无需逐帧重画数千笔。
+  let backdrop;
+  function paint(t){
+    ctx.globalAlpha=1;
+    ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+    ctx.globalAlpha=easeInOutSine(clamp01(t/1170));
+    ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+    ctx.lineCap='round';
+    if(backdrop) ctx.drawImage(backdrop,0,0,W,H);
+    for(const part of layers){
+      if(!part.rise && backdrop) continue;
+      if(part.rise && !backdrop && t>=3820 && t<T_FREEZE-1){
+        backdrop=document.createElement('canvas');
+        backdrop.width=canvas.width; backdrop.height=canvas.height;
+        backdrop.getContext('2d').drawImage(canvas,0,0);
+      }
+      if(t<part.at)continue;
+      const lift=part.rise*(1-easeInOutSine(clamp01((t-part.at)/1570)));
+      ctx.save();
+      ctx.translate(0,lift);
+      ctx.globalAlpha=easeInOutSine(clamp01((t-part.at-(part.rise?340:960))/920));
+      for(const shape of part.shapes){ctx.fillStyle=shape.color;ctx.fill(shape.path);}
+      for(const s of part.lines){
+        if(t<s.start)continue;
+        const p=clamp01((t-s.start)/s.duration);
+        const k=1-easeInOutSine(p), a=s.turn*k;
+        const d=s.distance*k*(Math.abs(a)<.001?1:2*sin(a/2)/a);
+        const x=s.cx-d*cos(s.theta+a/2), y=s.cy-d*sin(s.theta+a/2);
+        const dx=cos(s.theta+a),dy=sin(s.theta+a),l=s.length/2;
+        const bend=s.bow*easeInOutSine(clamp01((p-.53)/.47));
         ctx.beginPath();
-        for (j = 0; j < n; j++) {
-          var s = st.along[j];
-          var o = st.offs[j] * bend;
-          if (waveAmp) o += Math.sin((st.along[j] / st.len) * Math.PI * 2 * st.waveFreq + st.wavePhase + sec * 3.2) * waveAmp;
-          var X = st.midX + s * rx + o * px + offX;
-          var Y = st.midY + s * ry + o * py + offY;
-          if (j === 0) ctx.moveTo(CX + X, CY + Y); else ctx.lineTo(CX + X, CY + Y);
+        ctx.moveTo(x-l*dx,y-l*dy);
+        ctx.quadraticCurveTo(x-bend*dy,y+bend*dx,x+l*dx,y+l*dy);
+        ctx.strokeStyle=s.color;
+        if(s.width>2.5 && !part.rise){
+          ctx.globalAlpha=s.alpha*.2;
+          ctx.lineWidth=s.width*2.35;
+          ctx.stroke();
         }
-        ctx.globalAlpha = st.alpha * 0.18;
-        ctx.strokeStyle = st.color;
-        ctx.lineWidth = st.w * 2.2;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        ctx.lineWidth=s.width;
+        ctx.globalAlpha=s.alpha;
         ctx.stroke();
       }
-
-      // ② 颜料：窄而实
-      ctx.beginPath();
-      for (j = 0; j < n; j++) {
-        var s2 = st.along[j];
-        var o2 = st.offs[j] * bend;
-        if (waveAmp) o2 += Math.sin((st.along[j] / st.len) * Math.PI * 2 * st.waveFreq + st.wavePhase + sec * 3.2) * waveAmp;
-        var X2 = st.midX + s2 * rx + o2 * px + offX;
-        var Y2 = st.midY + s2 * ry + o2 * py + offY;
-        if (j === 0) ctx.moveTo(CX + X2, CY + Y2); else ctx.lineTo(CX + X2, CY + Y2);
-      }
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = st.color;
-      ctx.lineWidth = st.w;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  /* ---------------- 体块 ---------------- */
-  function paintFills(t) {
-    for (var i = 0; i < fills.length; i++) {
-      var f = fills[i];
-      var p = clamp01((t - f.t0) / f.dur);
-      if (p <= 0) continue;
-      ctx.save();
-      var fe = easeOutCubic(p);
-      ctx.globalAlpha = fe;
-      // 体块也跟着从下方抬起，与笔触同步
-      if (f.dy) ctx.translate(0, f.dy * (1 - fe));
-      f.draw(ctx);
       ctx.restore();
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha=clamp01(t/1100);
+    ctx.fillStyle=paper;ctx.fillRect(0,0,W,H);
+    const shade=ctx.createRadialGradient(W*.5,H*.39,0,W*.5,H*.39,hypot(W,H)*.59);
+    shade.addColorStop(0,'#00102a00');shade.addColorStop(.54,'#00102a10');shade.addColorStop(1,'#000518b8');
+    ctx.fillStyle=shade;ctx.fillRect(0,0,W,H);
+    ctx.globalAlpha=1;
   }
 
-  function paintGlows(t) {
-    var p = clamp01((t - T_GLOW) / 520);
-    if (p <= 0) return;
-    var e = easeOutCubic(p);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    var ph = Math.max(0, t - T_SETTLE) / 1000;
-
-    for (var i = 0; i < stars.length; i++) {
-      var st = stars[i];
-      var tw = 0.5 + 0.5 * Math.sin(ph * 2.0 + i * 1.7);
-      ctx.globalAlpha = e * (0.15 + tw * 0.18);
-      var size = st.r * st.glow * 4.4;
-      ctx.drawImage(glowSprite, st.x - size / 2, st.y - size / 2, size, size);
-    }
-
-    ctx.globalAlpha = e * 0.46;
-    var mx = W * 0.855, my = H * 0.135, mr = Math.min(W, H) * 0.030;
-    var size2 = mr * 16;
-    ctx.drawImage(glowSprite, mx - size2 / 2, my - size2 / 2, size2, size2);
-    ctx.restore();
-  }
-
-  function paintVignette(t) {
-    var p = clamp01((t - 900) / 1600);
-    if (p <= 0) return;
-    ctx.save();
-    ctx.globalAlpha = easeOutCubic(p) * 0.85;
-    var vig = ctx.createRadialGradient(W * 0.5, H * 0.46, Math.min(W, H) * 0.30,
-      W * 0.5, H * 0.5, Math.max(W, H) * 0.82);
-    vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(1, 'rgba(2,8,16,0.5)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, W, H);
-    ctx.restore();
-  }
-
-  /* ---------------- 画面上的字 ---------------- */
   var SERIF = '"Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, "Songti SC", "STSong", "SimSun", serif';
 
   // 手动字距：canvas 的 letterSpacing 兼容性不一，逐字排更稳
@@ -932,16 +332,16 @@
   }
 
   function paintTitle(t) {
-    // 画面快成形时浮出来
-    var p = clamp01((t - 2650) / 950);
+    // 最后一层笔触落定后浮出题字。
+    var p = clamp01((t - 3540) / 1000);
     if (p <= 0) return;
     var a = easeOutCubic(p);
 
-    var titleSize = Math.max(30, Math.min(76, W * 0.055));
-    var subSize = Math.max(11, Math.min(17, W * 0.0125));
+    var titleSize = Math.max(30, Math.min(78,H*.098,W*.106));
+    var subSize = Math.max(12,Math.min(18,titleSize*.31));
     var cx = W * 0.5;
-    var titleY = H * 0.575;                 // 略低于画面中线
-    var subY = titleY + titleSize * 0.92;
+    var titleY = H * 0.586;                 // 略低于画面中线
+    var subY = titleY + titleSize * .76;
 
     ctx.save();
     ctx.globalAlpha = a;
@@ -949,7 +349,7 @@
     // 字后面的柔光，保证在深蓝上也能读清
     var glow = ctx.createRadialGradient(cx, titleY - titleSize * 0.15, 0,
       cx, titleY - titleSize * 0.15, Math.max(W * 0.42, titleSize * 7));
-    glow.addColorStop(0, 'rgba(3, 12, 24, 0.42)');
+    glow.addColorStop(0, 'rgba(3, 12, 24, 0.62)');
     glow.addColorStop(0.55, 'rgba(3, 12, 24, 0.16)');
     glow.addColorStop(1, 'rgba(3, 12, 24, 0)');
     ctx.fillStyle = glow;
@@ -963,13 +363,13 @@
     ctx.shadowBlur = titleSize * 0.42;
     ctx.shadowOffsetY = titleSize * 0.06;
     ctx.fillStyle = 'rgba(250, 246, 232, 0.96)';
-    ctx.fillText('QIUblog', cx, titleY);
+    drawSpaced(ctx, 'QIUblog', cx, titleY, titleSize*.045);
 
     // 副题
     ctx.shadowBlur = subSize * 0.8;
     ctx.shadowOffsetY = subSize * 0.1;
     ctx.font = '400 ' + subSize + 'px ' + SERIF;
-    ctx.fillStyle = 'rgba(246, 238, 214, 0.78)';
+    ctx.fillStyle = 'rgba(246, 238, 214, 0.98)';
     drawSpaced(ctx, '挟星镌云，扶摇荫凉', cx, subY, subSize * 0.42);
 
     ctx.restore();
@@ -988,7 +388,7 @@
   }
 
   function paintCurtain(p) {
-    var off = easeInOutSine(clamp01(p)) * (W * 0.62);
+    var off = easeInOutSine(clamp01(p)) * (W * 0.505);
     var halfW = W / 2;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1003,15 +403,24 @@
       freeze, halfPx, 0, freeze.width - halfPx, freeze.height,
       Math.round((halfW + off) * DPR), 0, Math.round(freeze.width - halfPx), Math.round(freeze.height)
     );
+    // 只在拉幕时给两条内缘加薄薄的金色反光。
+    const edge = off * DPR;
+    ctx.globalAlpha = .64 * sin(PI*p);
+    for (const side of [-1,1]) {
+      const x = halfPx + side*edge;
+      const glint = ctx.createLinearGradient(x,0,x+side*24*DPR,0);
+      glint.addColorStop(0,'#ffe5a1');
+      glint.addColorStop(.09,'#f5c77760');
+      glint.addColorStop(1,'#f5c77700');
+      ctx.fillStyle = glint;
+      ctx.fillRect(x,0,side*24*DPR,canvas.height);
+    }
+    ctx.globalAlpha=1;
   }
 
   function drawFrame(t) {
     ctx.clearRect(0, 0, W, H);
-    paintSky(t);
-    paintFills(t);
-    paintStrokes(t);
-    paintGlows(t);
-    paintVignette(t);
+    paint(t);
     paintTitle(t);
   }
 
@@ -1039,6 +448,7 @@
   function startCurtain() {
     if (state !== 'frozen') return;
     state = 'curtain';
+    backdrop = null;
     beginCurtain();
     setHint('', false);
     curtainStart = performance.now();
@@ -1048,7 +458,12 @@
   function curtainFrame(now) {
     if (finished) return;
     var p = (now - curtainStart) / CURTAIN_MS;
-    if (p >= 1) { finish(); return; }
+    if (p >= 1) {
+      finish();
+      layers = freeze = paper = sky = null;
+      canvas.width = canvas.height = 1;
+      return;
+    }
     paintCurtain(p);
     requestAnimationFrame(curtainFrame);
   }
@@ -1066,21 +481,25 @@
   }
 
   // 点击/按键：动画中先跳到定格；已定格则进入主界面
-  function onTap() {
+  function onTap(event) {
+    if (finished || state==='curtain') return;
+    if (event.type==='wheel' && state!=='playing') return;
+    if (event.type==='keydown' && (event.repeat || !['Enter',' ','Escape'].includes(event.key))) return;
     if (state === 'playing') { freezeNow(); return; }
     if (state === 'frozen') { startCurtain(); }
   }
 
-  setHint('点击跳过', false);
+  setHint('点击跳至定格', false);
 
   resize();
   window.addEventListener('resize', function () {
     if (finished || state === 'curtain') return;
+    if (W===innerWidth && H===innerHeight) return;
     resize();
     if (state === 'frozen') drawFrame(Math.max(T_FREEZE - 1, 0));
-  });
-  ['pointerdown', 'keydown', 'wheel'].forEach(function (ev) {
-    window.addEventListener(ev, onTap, { passive: true });
+  }, {signal:events.signal});
+  ['click', 'keydown', 'wheel'].forEach(function (ev) {
+    window.addEventListener(ev, onTap, { passive: true, signal: events.signal });
   });
 
   startTime = performance.now();
